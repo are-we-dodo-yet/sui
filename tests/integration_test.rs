@@ -969,3 +969,146 @@ fn pe_size_of_image_with_icon() {
         .unwrap();
     assert_valid_size_of_image(&out);
 }
+
+fn elf_load_segments(data: &[u8]) -> Vec<(u64, u64, u64, u64, u64)> {
+    let r64 = |b: &[u8]| u64::from_le_bytes(b[..8].try_into().unwrap());
+    let r16 = |b: &[u8]| u16::from_le_bytes(b[..2].try_into().unwrap());
+    let e_phoff = r64(&data[0x20..0x28]) as usize;
+    let e_phentsize = r16(&data[0x36..0x38]) as usize;
+    let e_phnum = r16(&data[0x38..0x3a]) as usize;
+    (0..e_phnum)
+        .map(|i| &data[e_phoff + i * e_phentsize..])
+        .filter(|p| u32::from_le_bytes(p[0..4].try_into().unwrap()) == 1)
+        .map(|p| {
+            (
+                r64(&p[8..16]),
+                r64(&p[16..24]),
+                r64(&p[32..40]),
+                r64(&p[40..48]),
+                r64(&p[48..56]),
+            )
+        })
+        .collect()
+}
+
+fn patch_load_phdr(input: &mut [u8], load_index: usize, field: usize, value: u64) {
+    let r64 = |b: &[u8]| u64::from_le_bytes(b[..8].try_into().unwrap());
+    let r16 = |b: &[u8]| u16::from_le_bytes(b[..2].try_into().unwrap());
+    let e_phoff = r64(&input[0x20..0x28]) as usize;
+    let e_phentsize = r16(&input[0x36..0x38]) as usize;
+    let e_phnum = r16(&input[0x38..0x3a]) as usize;
+    let off = (0..e_phnum)
+        .map(|i| e_phoff + i * e_phentsize)
+        .filter(|&off| u32::from_le_bytes(input[off..off + 4].try_into().unwrap()) == 1)
+        .nth(load_index)
+        .unwrap();
+    input[off + field..off + field + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn assert_appended_load_aligned(input: &[u8], out: &[u8], expected_align: u64) {
+    let input_loads = elf_load_segments(input);
+    let loads = elf_load_segments(out);
+    assert_eq!(&loads[..input_loads.len()], &input_loads[..]);
+    let (p_offset, p_vaddr, _, _, p_align) = *loads.last().unwrap();
+    assert!(p_offset >= input.len() as u64);
+    assert_eq!(p_align, expected_align);
+    assert_eq!(p_offset % expected_align, 0);
+    assert_eq!(p_vaddr % expected_align, 0);
+    let prior_end = input_loads
+        .iter()
+        .map(|&(_, vaddr, _, memsz, _)| vaddr + memsz)
+        .max()
+        .unwrap();
+    assert!(p_vaddr >= prior_end.next_multiple_of(expected_align));
+    for &(offset, vaddr, _, _, align) in &loads {
+        assert_eq!(vaddr.wrapping_sub(offset) % align.max(1), 0);
+    }
+}
+
+parameterized_test! { test_elf_append_honors_load_align, align, {
+    let _lock = PROCESS_LOCK.lock().unwrap();
+
+    let mut input = std::fs::read("tests/exec_elf64").unwrap();
+    patch_load_phdr(&mut input, 0, 48, align);
+
+    let payload = vec![0x42u8; 4096];
+    let mut out = Vec::new();
+    Elf::new(&input)
+        .append(RESOURCE_NAME, &payload, &mut out)
+        .unwrap();
+
+    assert_appended_load_aligned(&input, &out, align);
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    assert_eq!(
+        find_section_in_bytes(&out, RESOURCE_NAME).unwrap(),
+        payload.as_slice()
+    );
+
+    #[cfg(all(unix, not(target_vendor = "apple"), target_arch = "x86_64"))]
+    {
+        let path = std::env::temp_dir().join(format!("exec_elf64_align_{align:#x}_out"));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o755)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, &out).unwrap();
+        drop(file);
+        let status = std::process::Command::new(&path).status().unwrap();
+        assert!(status.success());
+    }
+} }
+
+test_elf_append_honors_load_align! {
+    align_16k: 0x4000u64,
+    align_64k: 0x10000u64,
+}
+
+#[test]
+fn test_elf_append_align_capped_by_first_load_bias() {
+    let mut input = std::fs::read("tests/exec_elf64").unwrap();
+    let (_, vaddr, ..) = elf_load_segments(&input)[0];
+    patch_load_phdr(&mut input, 0, 16, vaddr + 0x1000);
+    patch_load_phdr(&mut input, 0, 24, vaddr + 0x1000);
+    patch_load_phdr(&mut input, 1, 48, 0x4000);
+
+    let mut out = Vec::new();
+    Elf::new(&input)
+        .append(RESOURCE_NAME, b"capped", &mut out)
+        .unwrap();
+
+    let (p_offset, p_vaddr, _, _, p_align) = *elf_load_segments(&out).last().unwrap();
+    assert_eq!(p_align, 0x1000);
+    assert_eq!(p_vaddr - p_offset, 0x1000);
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn test_elf_append_load_align_past_bss() {
+    let _lock = PROCESS_LOCK.lock().unwrap();
+
+    let fixture = std::fs::read("tests/exec_elf64").unwrap();
+    let mut input = inflate_bss(&fixture, 0x40000);
+    patch_load_phdr(&mut input, 0, 48, 0x4000);
+
+    let payload = b"aligned-past-bss".to_vec();
+    let mut out = Vec::new();
+    Elf::new(&input)
+        .append(RESOURCE_NAME, &payload, &mut out)
+        .unwrap();
+
+    assert_appended_load_aligned(&input, &out, 0x4000);
+    let prior_end = elf_load_segments(&input)
+        .iter()
+        .map(|&(_, vaddr, _, memsz, _)| vaddr + memsz)
+        .max()
+        .unwrap();
+    let (_, p_vaddr, ..) = *elf_load_segments(&out).last().unwrap();
+    assert_eq!(p_vaddr, prior_end.next_multiple_of(0x4000));
+    assert_eq!(
+        find_section_in_bytes(&out, RESOURCE_NAME).unwrap(),
+        payload.as_slice()
+    );
+}

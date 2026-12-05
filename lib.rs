@@ -1276,6 +1276,7 @@ impl<'a> Elf<'a> {
         let mut max_vaddr_end = 0u64;
         let mut pt_phdr_index = None;
         let mut first_load_bias: Option<i64> = None;
+        let mut max_load_align = PAGE;
         for i in 0..e_phnum {
             let off = e_phoff + i * e_phentsize;
             let p = &data[off..off + PHENTSIZE64];
@@ -1285,6 +1286,10 @@ impl<'a> Elf<'a> {
                     let p_vaddr = r64(&p[16..24]);
                     let end = p_vaddr.saturating_add(r64(&p[40..48]));
                     max_vaddr_end = max_vaddr_end.max(end);
+                    let p_align = r64(&p[48..56]);
+                    if p_align.is_power_of_two() {
+                        max_load_align = max_load_align.max(p_align as usize);
+                    }
                     // The kernel derives `AT_PHDR` from the first PT_LOAD's bias
                     // (see below); capture it in program-header order.
                     if first_load_bias.is_none() {
@@ -1299,6 +1304,10 @@ impl<'a> Elf<'a> {
             return Err(Error::InvalidObject("No PT_LOAD segments"));
         }
         let first_load_bias = first_load_bias.unwrap_or(0);
+        let bias_align = 1usize
+            .checked_shl(first_load_bias.trailing_zeros())
+            .unwrap_or(usize::MAX);
+        let seg_align = max_load_align.min(bias_align).max(PAGE);
 
         let note = build_elf_note_payload(name, sectdata);
 
@@ -1317,9 +1326,15 @@ impl<'a> Elf<'a> {
         // so the resulting vaddr still clears every existing segment.
         let new_phnum = e_phnum + 2;
         let phdr_table_size = new_phnum * e_phentsize;
-        let mut new_phoff = align_up(data.len(), PAGE);
+        let mut new_phoff = data
+            .len()
+            .checked_next_multiple_of(seg_align)
+            .ok_or(Error::InvalidObject("PT_LOAD alignment too large"))?;
         // Keep the note's vaddr past the last mapped page (including .bss).
-        let min_load_vaddr = align_up(max_vaddr_end as usize, PAGE) as i64;
+        let min_load_vaddr = (max_vaddr_end as usize)
+            .checked_next_multiple_of(seg_align)
+            .ok_or(Error::InvalidObject("PT_LOAD alignment too large"))?
+            as i64;
         if new_phoff as i64 + first_load_bias < min_load_vaddr {
             // `min_load_vaddr` and `first_load_bias` are both page-aligned, so
             // the adjusted `new_phoff` stays page-aligned (and past EOF).
@@ -1372,7 +1387,7 @@ impl<'a> Elf<'a> {
             load_vaddr,
             region_filesz,
             region_filesz,
-            PAGE as u64,
+            seg_align as u64,
         ));
         table.extend_from_slice(&make_phdr(
             PT_NOTE,
@@ -1474,7 +1489,7 @@ impl<'a> Elf<'a> {
             w64(&mut phdr_sh[16..24], load_vaddr); // sh_addr
             w64(&mut phdr_sh[24..32], new_phoff as u64); // sh_offset
             w64(&mut phdr_sh[32..40], (note_file_off - new_phoff) as u64); // sh_size
-            w64(&mut phdr_sh[48..56], PAGE as u64); // sh_addralign
+            w64(&mut phdr_sh[48..56], seg_align as u64); // sh_addralign
             sht.extend_from_slice(&phdr_sh);
 
             // The allocated SHT_NOTE section keeps the note reachable through the
