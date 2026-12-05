@@ -1,9 +1,9 @@
-use libsui::find_section;
-use libsui::Elf;
-use libsui::Macho;
-use libsui::PortableExecutable;
+use dodo_sui::find_section;
+use dodo_sui::Elf;
+use dodo_sui::Macho;
+use dodo_sui::PortableExecutable;
 
-use libsui::utils;
+use dodo_sui::utils;
 
 static TEST_ICO: &[u8] = include_bytes!("./tests/test.ico");
 const HELP: &str = r#" Usage:

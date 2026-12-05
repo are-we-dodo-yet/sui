@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use libsui::Macho;
+use dodo_sui::Macho;
 use std::os::unix::fs::OpenOptionsExt;
 
 static EXE: &[u8] = include_bytes!("../../tests/exec_mach64");

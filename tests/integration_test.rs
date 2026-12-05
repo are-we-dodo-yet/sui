@@ -1,4 +1,4 @@
-use libsui::{utils, Elf, Macho, PortableExecutable};
+use dodo_sui::{utils, Elf, Macho, PortableExecutable};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -369,8 +369,8 @@ fn inflate_bss(input: &[u8], extra: u64) -> Vec<u8> {
         .iter()
         .filter(|s| {
             s.sh_type == object::elf::SHT_NOBITS
-                && s.sh_flags & object::elf::SHF_ALLOC as u64 != 0
-                && s.sh_flags & object::elf::SHF_TLS as u64 == 0
+                && (s.sh_flags & object::elf::SHF_ALLOC).0 != 0
+                && (s.sh_flags & object::elf::SHF_TLS).0 == 0
         })
         .max_by_key(|s| s.sh_addr)
         .map(|s| s.id())
@@ -453,7 +453,7 @@ fn test_elf_note_does_not_overlap_bss() {
     let section_table = elf_file.elf_section_table();
 
     for section in section_table.iter() {
-        if section.sh_flags(endian) & object::elf::SHF_ALLOC as u64 == 0 {
+        if (section.sh_flags(endian) & object::elf::SHF_ALLOC).0 == 0 {
             continue;
         }
         let name = section_table.section_name(endian, section).unwrap_or(b"");
@@ -502,7 +502,7 @@ fn find_section_in_bytes<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
                 if trim_note_name(note.name()) != b"SUI" {
                     continue;
                 }
-                if note.n_type(endian) != 0x5355_4901 {
+                if note.n_type(endian) != object::elf::NoteType(0x5355_4901) {
                     continue;
                 }
                 if let Some(section_data) = parse_elf_note_desc(note.desc(), name) {
@@ -522,7 +522,7 @@ fn find_section_in_bytes<'a>(data: &'a [u8], name: &str) -> Option<&'a [u8]> {
             if trim_note_name(note.name()) != b"SUI" {
                 continue;
             }
-            if note.n_type(endian) != 0x5355_4901 {
+            if note.n_type(endian) != object::elf::NoteType(0x5355_4901) {
                 continue;
             }
             if let Some(section_data) = parse_elf_note_desc(note.desc(), name) {

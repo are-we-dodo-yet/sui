@@ -1,5 +1,5 @@
 [package]
-name = "libsui"
+name = "dodo_sui"
 version = "0.16.4"
 authors = ["the Deno authors"]
 edition = "2021"
@@ -14,10 +14,10 @@ libc = "0.2"
 # pe_edit.rs (see pe_edit.rs and LICENSE-editpe). Its resource writer miscomputed
 # SizeOfImage; we own it now.
 indexmap = "2.1"
-thiserror = "1.0"
-zerocopy = { version = "0.7", features = ["derive"] }
-sha2 = "0.10"
-object = { version = "=0.36.3", default-features = false, features = ["build", "read_core", "elf", "std"] }
+thiserror = "2.0"
+zerocopy = { version = "0.8.66", features = ["derive"] }
+sha2 = "0.11"
+object = { version = "0.41.0", default-features = false, features = ["build", "read_core", "elf", "std"] }
 
 # object = { version = "0.36.1", features = ["build"] }
 
@@ -29,4 +29,4 @@ name = "sui"
 path = "cli.rs"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_System", "Win32_System_LibraryLoader", "Win32_Foundation"] }
+windows = { version = "0.101", features = ["Win32_System", "Win32_System_LibraryLoader", "Win32_Foundation"] }
